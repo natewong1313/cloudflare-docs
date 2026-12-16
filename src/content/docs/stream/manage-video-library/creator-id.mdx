@@ -181,17 +181,28 @@ cf stream live-inputs create --default-creator "1234"
 ```
 
 </TabItem>
+<TabItem label="Workers Binding API">
+
+```ts
+export default {
+	async fetch(request, env) {
+		const liveInput = await env.STREAM.liveInputs.create({
+			defaultCreator: "1234",
+		});
+
+		return Response.json(liveInput);
+	},
+} satisfies ExportedHandler<{ STREAM: StreamBinding }>;
+```
+
+Configure the `STREAM` binding as shown in the [Workers Stream binding API reference](/stream/manage-video-library/bindings/#setup).
+
+</TabItem>
 </Tabs>
 
-If you have multiple creators who start live streams, [create a live input](/stream/get-started/#step-1-create-a-live-input) for each creator who will live stream and then set a `DefaultCreator` value per input. Setting the default creator ID for each input ensures that any recorded videos streamed from the creator's input will inherit the `DefaultCreator` value.
+If you have multiple creators who start live streams, [create a live input](/stream/get-started/#step-1-create-a-live-input) for each creator who will live stream and then set a `defaultCreator` value per input. Setting the default creator ID for each input ensures that any recorded videos streamed from the creator's input will inherit the `defaultCreator` value.
 
-At this time, you can manage the default creator ID values via the API or the [Cloudflare CLI (`cf`)](/cf/).
-
-:::note
-
-Setting default creator IDs for live inputs is only available via the API or Cloudflare CLI (`cf`). The Stream binding does not currently support live input operations.
-
-:::
+At this time, you can manage default creator ID values via the API, the [Cloudflare CLI (`cf`)](/cf/), or the [Workers Binding API](/stream/manage-video-library/bindings/#live-input-methods).
 
 ## Update creator in existing videos
 

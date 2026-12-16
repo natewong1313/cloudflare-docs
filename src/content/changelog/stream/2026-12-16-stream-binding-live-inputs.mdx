@@ -1,0 +1,78 @@
+---
+title: Manage live inputs with Stream Bindings for Workers
+description: Interact with Cloudflare Stream live inputs directly from Workers without API tokens or HTTP requests.
+products:
+  - stream
+date: 2026-12-16
+---
+
+import { TypeScriptExample, WranglerConfig } from "~/components";
+
+You can now interact with your Stream live inputs via [Workers bindings](/stream/manage-video-library/bindings/)! Create and manage live inputs, configure their outputs, rotate keys, and interact with generated recordings directly from a Worker without API keys or HTTP requests.
+
+To get started, add the Stream binding to [`cloudflare.config.ts`](/cf/projects/cloudflare-config/) for the [Cloudflare CLI (`cf`)](/cf/get-started/) or to your Wrangler configuration file:
+
+<WranglerConfig
+	cfConfig={`import { bindings, defineConfig } from "cf/config";
+import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
+
+export default defineConfig({
+	worker: {
+		name: "my-worker",
+		compatibilityDate: "$today",
+		entrypoint,
+		env: {
+			STREAM: bindings.stream(),
+		},
+	},
+});`}
+>
+
+```toml
+name = "my-worker"
+main = "src/index.ts"
+compatibility_date = "$today"
+
+[stream]
+binding = "STREAM"
+```
+
+</WranglerConfig>
+
+**Create and manage live inputs** using `env.STREAM.liveInputs` and `env.STREAM.liveInput(id)`. You can create and list live inputs, inspect connection status, update settings, delete inputs, or rotate broadcast credentials:
+
+<TypeScriptExample>
+
+```ts
+const liveInput = await env.STREAM.liveInputs.create({
+	meta: { name: "Weekly livestream" },
+	defaultCreator: "creator-123",
+	recording: {
+		mode: "automatic",
+		requireSignedURLs: false,
+	},
+});
+
+const rotated = await env.STREAM.liveInput(liveInput.id).rotateKeys();
+```
+
+</TypeScriptExample>
+
+**Manage simulcasting outputs** to forward broadcasts to RTMP(S) or SRT destinations:
+
+<TypeScriptExample>
+
+```ts
+const input = env.STREAM.liveInput("LIVE_INPUT_ID");
+
+const output = await input.outputs.create({
+	url: "rtmps://live.example.com/app",
+	streamKey: "OUTPUT_STREAM_KEY",
+});
+
+await input.outputs.update(output.id, { enabled: false });
+```
+
+</TypeScriptExample>
+
+For the full API reference, refer to [Live input methods](/stream/manage-video-library/bindings/#live-input-methods).

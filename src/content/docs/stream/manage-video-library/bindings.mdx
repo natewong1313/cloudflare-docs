@@ -25,6 +25,7 @@ For example, when you use Stream within Workers, you can:
 - List and search videos
 - Manage captions and downloads for videos
 - Create and manage watermark profiles
+- Create and manage live inputs and simulcasting outputs
 
 ## Setup
 
@@ -119,7 +120,7 @@ _This method does not currently support files over 200MB._ For larger direct upl
   - `requireSignedURLs` (optional): Whether signed URLs are required.
   - `thumbnailTimestampPct` (optional): Thumbnail timestamp as a percentage (0.0 to 1.0).
   - `scheduledDeletion` (optional): ISO 8601 timestamp for scheduled deletion.
-  - `watermark` (optional): ID of a watermark profile to apply.
+  - `watermark` (optional): A [`StreamDirectUploadWatermark`](#streamdirectuploadwatermark) object (`{ id }`) for the watermark profile to apply.
 
 #### `clip(videoId, params)`
 
@@ -233,6 +234,89 @@ Get a single watermark profile. Returns `Promise<`[`StreamWatermark`](#streamwat
 Delete a watermark profile. Returns `Promise<void>`.
 
 - `watermarkId` (required): The ID of the watermark profile.
+
+### Live input methods
+
+The following methods are available on the `env.STREAM.liveInputs` namespace.
+
+#### `liveInputs.create(params?)`
+
+Create a [live input](/stream/stream-live/start-stream-live/). Returns `Promise<`[`StreamLiveInput`](#streamliveinput)`>`, including its ingest credentials.
+
+- `params` (optional): A [`StreamLiveInputCreateParams`](#streamliveinputcreateparams) object with the following properties:
+  - `meta`: Arbitrary key-value metadata object (`Record<string, string>`).
+  - `defaultCreator`: Creator identifier assigned to videos recorded from this live input.
+  - `recording`: A [`StreamLiveInputRecordingParams`](#streamliveinputrecordingparams) object for recording settings.
+  - `deleteRecordingAfterDays`: Integer between `30` and `1096` specifying the number of days after a recording finishes before it is deleted.
+  - `preferLowLatency`: Whether playback prefers low-latency HLS when the broadcast supports it. Defaults to `false`.
+  - `enabled`: Whether the live input accepts connections. Defaults to `true`.
+  - `idempotencyKey`: Account-scoped unique key that makes creation idempotent. Must be Latin-1 without control characters and at most 255 bytes. An empty string is ignored. Keys expire after six hours.
+
+Throws: `BadRequestError`, `TooManyLiveInputsError`, `StreamError` (HTTP `409`, code `10077` when reusing a non-expired `idempotencyKey` whose live input was deleted), `InternalError`.
+
+#### `liveInputs.list(params?)`
+
+List live inputs in the account, newest first by default. Returns `Promise<`[`StreamLiveInputSummary`](#streamliveinputsummary)`[]>`, or `Promise<`[`StreamLiveInputsListWithCountsResponse`](#streamliveinputslistwithcountsresponse)`>` when `includeCounts` is `true`.
+
+- `params` (optional): A [`StreamLiveInputsListParams`](#streamliveinputslistparams) object with the following properties:
+  - `limit`: Maximum number of live inputs to return, up to `1000` (values above `1000` are clamped to `1000`). Defaults to `1000` when any pagination parameter (`asc`, `before`, `after`) is provided, or no limit otherwise.
+  - `asc`: List live inputs in ascending order of creation when `true`. Defaults to `false`.
+  - `before`: Return live inputs created before this RFC3339/RFC3339Nano timestamp.
+  - `after`: Return live inputs created after this RFC3339/RFC3339Nano timestamp.
+  - `includeCounts`: Include `range` and `total` live input counts in the response. Defaults to `false`.
+
+Throws: `BadRequestError`, `InternalError`.
+
+### Live input-scoped methods
+
+Calling `env.STREAM.liveInput(id)` returns a handle scoped to a single live input, with an `id` property and the following methods.
+
+#### `liveInput(id).details()`
+
+Get full live input details, including ingest credentials and connection status. Returns `Promise<`[`StreamLiveInput`](#streamliveinput)`>`.
+
+Throws: `NotFoundError`, `BadRequestError`, `InternalError`.
+
+#### `liveInput(id).update(params)`
+
+Update a live input. Returns `Promise<`[`StreamLiveInput`](#streamliveinput)`>`.
+
+- `params` (required): A [`StreamLiveInputUpdateParams`](#streamliveinputupdateparams) object with the following properties:
+  - `meta`: Arbitrary key-value metadata object (`Record<string, string>`).
+  - `defaultCreator`: Creator identifier assigned to videos recorded from this live input. Omit to leave unchanged, or set to `null` to clear.
+  - `recording`: A [`StreamLiveInputRecordingParams`](#streamliveinputrecordingparams) object. Replaces the existing recording settings. Omitted fields are reset to their defaults.
+  - `deleteRecordingAfterDays`: Integer between `30` and `1096`, or `null` to keep recordings indefinitely. Changes only affect future recordings.
+  - `preferLowLatency`: Whether playback prefers low-latency HLS when the broadcast supports it.
+  - `enabled`: Whether the live input accepts connections. Setting this to `false` rejects new broadcasts and terminates active broadcasts.
+
+Throws: `NotFoundError`, `BadRequestError`, `ForbiddenError` (if enabling a live input that Cloudflare disabled), `InternalError`.
+
+#### `liveInput(id).delete()`
+
+Delete a live input. Videos recorded from it are not deleted. Returns `Promise<void>`.
+
+Throws: `NotFoundError`, `BadRequestError`, `InternalError`.
+
+#### `liveInput(id).rotateKeys()`
+
+Replace the RTMPS stream keys, SRT passphrases, and WebRTC publish URL for the live input. New connections with old credentials fail immediately, and active broadcasts using stale credentials are disconnected shortly after rotation. Returns `Promise<`[`StreamLiveInput`](#streamliveinput)`>` with the new credentials.
+
+Throws: `NotFoundError`, `BadRequestError`, `InternalError`.
+
+#### `liveInput(id).outputs`
+
+Namespace for [simulcasting](/stream/stream-live/simulcasting/) output operations on a live input.
+
+- `list()`: List the outputs the live input forwards broadcasts to. Returns `Promise<`[`StreamLiveInputOutput`](#streamliveinputoutput)`[]>`. Throws `NotFoundError`, `BadRequestError`, `InternalError`.
+- `create(params)`: Create an output that forwards broadcasts to another RTMP(S) or SRT destination. `params` is a [`StreamLiveInputOutputCreateParams`](#streamliveinputoutputcreateparams) object with `url` (required), `streamKey` (optional — used for RTMP(S). For SRT, omit `streamKey` and pass `streamid` and `passphrase` as query parameters in `url`), and `enabled` (optional, defaults to `true`). Returns `Promise<`[`StreamLiveInputOutput`](#streamliveinputoutput)`>`. Throws `NotFoundError`, `BadRequestError`, `InvalidURLError`, `TooManyLiveOutputsError`, `InternalError`.
+- `update(outputId, params)`: Update an output. `params` is a [`StreamLiveInputOutputUpdateParams`](#streamliveinputoutputupdateparams) object with `enabled` (required). Returns `Promise<`[`StreamLiveInputOutput`](#streamliveinputoutput)`>`. Throws `NotFoundError`, `BadRequestError`, `InternalError`.
+- `delete(outputId)`: Delete an output. Returns `Promise<void>`. Throws `NotFoundError`, `BadRequestError`, `InternalError`.
+
+#### `liveInput(id).videos`
+
+Namespace for recorded video operations on a live input.
+
+- `list(params?)`: List videos recorded from the live input. `params` is an optional [`StreamVideosListParams`](#streamvideoslistparams) object (`limit`, `before`, `beforeComp`, `after`, `afterComp`). Returns `Promise<`[`StreamVideo`](#streamvideo)`[]>`. Throws `BadRequestError`, `InternalError`.
 
 ## Examples
 
@@ -524,6 +608,111 @@ export default {
 
 </TypeScriptExample>
 
+### Create and list live inputs
+
+<TypeScriptExample>
+
+```ts
+export default {
+	async fetch(request, env) {
+		const liveInput = await env.STREAM.liveInputs.create({
+			meta: { name: "Weekly livestream" },
+			defaultCreator: "creator-123",
+			deleteRecordingAfterDays: 30,
+			recording: {
+				mode: "automatic",
+				timeoutSeconds: 10,
+				requireSignedURLs: false,
+				allowedOrigins: ["example.com"],
+			},
+			idempotencyKey: "weekly-livestream-2025-01-01",
+		});
+
+		const page = await env.STREAM.liveInputs.list({
+			limit: 20,
+			includeCounts: true,
+		});
+
+		return Response.json({ liveInput, page });
+	},
+};
+```
+
+</TypeScriptExample>
+
+### Manage live input outputs
+
+<TypeScriptExample>
+
+```ts
+export default {
+	async fetch(request, env) {
+		const input = env.STREAM.liveInput("LIVE_INPUT_ID");
+
+		// Forward over RTMPS using a stream key
+		const rtmpsOutput = await input.outputs.create({
+			url: "rtmps://live.example.com/app",
+			streamKey: "OUTPUT_STREAM_KEY",
+		});
+
+		// Forward over SRT with streamid and passphrase in the URL
+		const srtOutput = await input.outputs.create({
+			url: "srt://live.example.com:778?streamid=example-stream&passphrase=example-passphrase",
+			enabled: false,
+		});
+
+		const updatedOutput = await input.outputs.update(srtOutput.id, {
+			enabled: true,
+		});
+		const outputs = await input.outputs.list();
+		await input.outputs.delete(rtmpsOutput.id);
+
+		return Response.json({ updatedOutput, outputs });
+	},
+};
+```
+
+</TypeScriptExample>
+
+### Manage a live input and its recorded videos
+
+<TypeScriptExample>
+
+```ts
+export default {
+	async fetch(request, env) {
+		const input = env.STREAM.liveInput("LIVE_INPUT_ID");
+
+		// Update live input settings and list its recordings
+		const liveInput = await input.update({
+			preferLowLatency: true,
+		});
+		const recordings = await input.videos.list({ limit: 5 });
+
+		// Use the video binding on the most recent ready recording
+		const readyRecording = recordings.find((video) => video.readyToStream);
+		if (!readyRecording) {
+			return Response.json({ liveInput, recording: null });
+		}
+
+		const video = env.STREAM.video(readyRecording.id);
+		const caption = await video.captions.generate("en");
+		const download = await video.downloads.generate();
+		const token = await video.generateToken({ downloadable: true });
+
+		return Response.json({
+			liveInput,
+			recordingId: readyRecording.id,
+			caption,
+			download,
+			token,
+		});
+	},
+};
+```
+
+</TypeScriptExample>
+
 ## Type definitions
 
 ### StreamVideo
@@ -637,6 +826,10 @@ export default {
 - `publicDetails` <Type text="StreamPublicDetails | null" />
 
   - Public details associated with the video. Refer to [StreamPublicDetails](#streampublicdetails).
+
+- `customerCode` <Type text="string" />
+
+  - The unique customer code associated with the video. Use this to construct URLs that require a customer code, such as player URLs using signed tokens (`https://customer-{customerCode}.cloudflarestream.com/{token}/iframe`).
 
 ### StreamVideoStatus
 
@@ -1079,9 +1272,400 @@ Parameters for creating a watermark profile.
 
   - The location of the image. Refer to [StreamWatermarkPosition](#streamwatermarkposition).
 
+### StreamLiveInput
+
+`StreamLiveInput` is returned by operations that create, retrieve, update, or rotate keys for a live input. It contains the full configuration, ingest credentials, playback URLs, and connection status.
+
+- `id` <Type text="string" />
+
+  - The unique identifier for the live input.
+
+- `created` <Type text="string" />
+
+  - The date and time the live input was created.
+
+- `modified` <Type text="string" />
+
+  - The date and time the live input was last modified.
+
+- `enabled` <Type text="boolean" />
+
+  - Indicates whether the live input accepts connections. Disabling a live input rejects new broadcasts and terminates active broadcasts.
+
+- `keysRotatedAt` <Type text="string | null" />
+
+  - The date and time the ingest credentials were last rotated, or `null` if they have never been rotated.
+
+- `meta` <Type text="Record&lt;string, string&gt;" />
+
+  - A user-modifiable key-value store used to reference other systems of record for managing live inputs.
+
+- `defaultCreator` <Type text="string | null" />
+
+  - The creator assigned to videos recorded from this live input.
+
+- `deleteRecordingAfterDays` <Type text="number | null" />
+
+  - The number of days after which recordings are deleted, calculated from when a recording finishes, or `null` if they are kept indefinitely.
+
+- `preferLowLatency` <Type text="boolean" />
+
+  - Indicates whether playback prefers low-latency HLS when the broadcast supports it.
+
+- `recording` <Type text="StreamLiveInputRecordingSettings" />
+
+  - Settings for recording broadcasts to this live input. Refer to [StreamLiveInputRecordingSettings](#streamliveinputrecordingsettings).
+
+- `rtmps` <Type text="StreamLiveInputRtmpEndpoint" />
+
+  - Details for broadcasting to this live input over RTMPS. Refer to [StreamLiveInputRtmpEndpoint](#streamliveinputrtmpendpoint).
+
+- `rtmpsPlayback` <Type text="StreamLiveInputRtmpEndpoint | null" />
+
+  - Details for playing back the broadcast over RTMPS, if enabled. Refer to [StreamLiveInputRtmpEndpoint](#streamliveinputrtmpendpoint).
+
+- `srt` <Type text="StreamLiveInputSrtEndpoint | null" />
+
+  - Details for broadcasting to this live input over SRT, if enabled. Refer to [StreamLiveInputSrtEndpoint](#streamliveinputsrtendpoint).
+
+- `srtPlayback` <Type text="StreamLiveInputSrtEndpoint | null" />
+
+  - Details for playing back the broadcast over SRT, if enabled. Refer to [StreamLiveInputSrtEndpoint](#streamliveinputsrtendpoint).
+
+- `webRTCPublishUrl` <Type text="string | null" />
+
+  - The URL for broadcasting to this live input over WebRTC (WHIP), if enabled.
+
+- `webRTCPlaybackUrl` <Type text="string | null" />
+
+  - The URL for playing back the broadcast over WebRTC (WHEP), if enabled.
+
+- `hlsPlaybackUrl` <Type text="string" />
+
+  - The HLS manifest URL for playing back the live input.
+
+- `dashPlaybackUrl` <Type text="string" />
+
+  - The DASH manifest URL for playing back the live input.
+
+- `status` <Type text="StreamLiveInputStatus | null" />
+
+  - The connection status of the live input, or `null` if it has never connected. Refer to [StreamLiveInputStatus](#streamliveinputstatus).
+
+### StreamLiveInputSummary
+
+The summary of a live input returned when listing live inputs. Contains a subset of [`StreamLiveInput`](#streamliveinput) fields.
+
+- `id` <Type text="string" />
+
+  - The unique identifier for the live input.
+
+- `created` <Type text="string" />
+
+  - The date and time the live input was created.
+
+- `modified` <Type text="string" />
+
+  - The date and time the live input was last modified.
+
+- `enabled` <Type text="boolean" />
+
+  - Indicates whether the live input accepts connections.
+
+- `meta` <Type text="Record&lt;string, string&gt;" />
+
+  - A user-modifiable key-value store used to reference other systems of record for managing live inputs.
+
+- `deleteRecordingAfterDays` <Type text="number | null" />
+
+  - The number of days after which recordings are deleted, calculated from when a recording finishes, or `null` if they are kept indefinitely.
+
+### StreamLiveInputRtmpEndpoint
+
+RTMPS connection details for a live input.
+
+- `url` <Type text="string" />
+
+  - The RTMPS URL to connect to.
+
+- `streamKey` <Type text="string" />
+
+  - The stream key to use with the URL.
+
+### StreamLiveInputSrtEndpoint
+
+SRT connection details for a live input.
+
+- `url` <Type text="string" />
+
+  - The SRT URL to connect to.
+
+- `streamId` <Type text="string" />
+
+  - The SRT stream ID to use with the URL.
+
+- `passphrase` <Type text="string" />
+
+  - The SRT passphrase to use with the URL.
+
+### StreamLiveInputRecordingMode
+
+Whether broadcasts to a live input are recorded.
+
+<Type text="'automatic' | 'off'" />
+
+- `automatic` — Broadcasts are recorded as videos once they start and made available for HLS and DASH playback.
+- `off` — Broadcasts are not recorded.
+
+### StreamLiveInputRecordingSettings
+
+Recording settings stored on a live input.
+
+- `mode` <Type text="StreamLiveInputRecordingMode" />
+
+  - Whether broadcasts are recorded. With `automatic`, each broadcast is recorded as a video once it starts. Refer to [StreamLiveInputRecordingMode](#streamliveinputrecordingmode).
+
+- `timeoutSeconds` <Type text="number" />
+
+  - The number of seconds to wait for a broadcast to reconnect before the recording ends. Integer between `0` and `86400` (24 hours), where `0` uses the default. Forced to `0` when `preferLowLatency` is `true`.
+
+- `requireSignedURLs` <Type text="boolean" />
+
+  - Indicates whether recordings, and the live broadcast when played back by live input ID, require signed URLs.
+
+- `allowedOrigins` <Type text="string[]" />
+
+  - The origins allowed to display recordings and the live broadcast. Empty arrays allow any origin.
+
+- `hideLiveViewerCount` <Type text="boolean" />
+
+  - Indicates whether the live viewer count is hidden.
+
+### StreamLiveInputRecordingParams
+
+Recording settings to apply to a live input. These replace the existing recording settings: omitted fields are reset to their defaults.
+
+- `mode` <Type text="StreamLiveInputRecordingMode" />
+
+  - Whether broadcasts are recorded. Refer to [StreamLiveInputRecordingMode](#streamliveinputrecordingmode).
+
+- `timeoutSeconds` <Type text="number" /> <MetaInfo text="optional" />
+
+  - The number of seconds to wait for a broadcast to reconnect before the recording ends. Must be an integer between `0` and `86400` (24 hours), where `0` uses the default. Forced to `0` when `preferLowLatency` is `true`. Defaults to `0`.
+
+- `requireSignedURLs` <Type text="boolean" /> <MetaInfo text="optional" />
+
+  - Indicates whether recordings, and the live broadcast when played back by live input ID, require signed URLs. Defaults to `false`.
+
+- `allowedOrigins` <Type text="string[]" /> <MetaInfo text="optional" />
+
+  - The origins allowed to display recordings and the live broadcast. At most 50 origins, each at most 128 characters, with no protocol, path, or query string and at most one `*` wildcard per origin. Empty arrays allow any origin. Defaults to `[]`.
+
+- `hideLiveViewerCount` <Type text="boolean" /> <MetaInfo text="optional" />
+
+  - Indicates whether the live viewer count is hidden. Defaults to `false`.
+
+### StreamLiveInputCreateParams
+
+Parameters for creating a live input.
+
+- `meta` <Type text="Record&lt;string, string&gt;" /> <MetaInfo text="optional" />
+
+  - Optional metadata for a live input.
+
+- `defaultCreator` <Type text="string" /> <MetaInfo text="optional" />
+
+  - The creator assigned to videos recorded from this live input.
+
+- `recording` <Type text="StreamLiveInputRecordingParams" /> <MetaInfo text="optional" />
+
+  - Settings for recording broadcasts to this live input. Refer to [StreamLiveInputRecordingParams](#streamliveinputrecordingparams).
+
+- `deleteRecordingAfterDays` <Type text="number" /> <MetaInfo text="optional" />
+
+  - The number of days after which recordings are deleted, calculated from when a recording finishes. Must be an integer between `30` and `1096`.
+
+- `preferLowLatency` <Type text="boolean" /> <MetaInfo text="optional" />
+
+  - Indicates whether playback prefers low-latency HLS when the broadcast supports it. Defaults to `false`.
+
+- `enabled` <Type text="boolean" /> <MetaInfo text="optional" />
+
+  - Indicates whether the live input accepts connections. Defaults to `true`.
+
+- `idempotencyKey` <Type text="string" /> <MetaInfo text="optional" />
+
+  - An account-scoped unique key that makes creation idempotent. Retrying a create request with the same key returns the live input the first request created. Must be Latin-1 without control characters and at most 255 bytes. An empty string is ignored. Keys expire after six hours. Reusing a non-expired key whose live input was deleted fails with HTTP `409` (`code: 10077`).
+
+### StreamLiveInputUpdateParams
+
+Parameters for updating a live input.
+
+- `meta` <Type text="Record&lt;string, string&gt;" /> <MetaInfo text="optional" />
+
+  - Optional metadata for a live input.
+
+- `defaultCreator` <Type text="string | null" /> <MetaInfo text="optional" />
+
+  - The creator assigned to videos recorded from this live input. Omit to leave unchanged, or include `null` to clear.
+
+- `recording` <Type text="StreamLiveInputRecordingParams" /> <MetaInfo text="optional" />
+
+  - Settings for recording broadcasts to this live input. Replaces the existing recording settings. Omitted fields are reset to their defaults. Refer to [StreamLiveInputRecordingParams](#streamliveinputrecordingparams).
+
+- `deleteRecordingAfterDays` <Type text="number | null" /> <MetaInfo text="optional" />
+
+  - The number of days after which recordings are deleted, calculated from when a recording finishes. Must be an integer between `30` and `1096`. Changes only affect future recordings. Include `null` to keep recordings indefinitely.
+
+- `preferLowLatency` <Type text="boolean" /> <MetaInfo text="optional" />
+
+  - Indicates whether playback prefers low-latency HLS when the broadcast supports it.
+
+- `enabled` <Type text="boolean" /> <MetaInfo text="optional" />
+
+  - Indicates whether the live input accepts connections. Setting this to `false` rejects new broadcasts and terminates active broadcasts.
+
+### StreamLiveInputsListParams
+
+Parameters for listing live inputs.
+
+- `limit` <Type text="number" /> <MetaInfo text="optional" />
+
+  - The maximum number of live inputs to return, up to `1000` (values above `1000` are clamped to `1000`). Defaults to `1000` when any pagination parameter (`asc`, `before`, `after`) is provided, or no limit otherwise.
+
+- `asc` <Type text="boolean" /> <MetaInfo text="optional" />
+
+  - Lists live inputs in ascending order of creation when `true`. Defaults to `false`.
+
+- `before` <Type text="string" /> <MetaInfo text="optional" />
+
+  - Return live inputs created before this timestamp (RFC3339/RFC3339Nano).
+
+- `after` <Type text="string" /> <MetaInfo text="optional" />
+
+  - Return live inputs created after this timestamp (RFC3339/RFC3339Nano).
+
+- `includeCounts` <Type text="boolean" /> <MetaInfo text="optional" />
+
+  - Include the `range` and `total` live input counts in the response. Defaults to `false`.
+
+### StreamLiveInputsListWithCountsResponse
+
+Returned by `liveInputs.list()` when `includeCounts` is `true`.
+
+- `liveInputs` <Type text="StreamLiveInputSummary[]" />
+
+  - The list of live input summaries for the requested page. Refer to [StreamLiveInputSummary](#streamliveinputsummary).
+
+- `range` <Type text="number" />
+
+  - The total number of live inputs matching the requested time range, before `limit` is applied.
+
+- `total` <Type text="number" />
+
+  - The total number of live inputs in the account.
+
+### StreamLiveInputStatus
+
+Connection status for a live input or simulcasting output.
+
+- `current` <Type text={"StreamLiveInputStatusEntry & { statusLastSeen: string }"} />
+
+  - The current connection state, including `statusLastSeen`, the date and time the current state was last confirmed. Refer to [StreamLiveInputStatusEntry](#streamliveinputstatusentry).
+
+- `history` <Type text="StreamLiveInputStatusEntry[]" />
+
+  - Previous connection states, oldest first. Refer to [StreamLiveInputStatusEntry](#streamliveinputstatusentry).
+
+### StreamLiveInputStatusEntry
+
+A single connection state transition for a live input or output.
+
+- `state` <Type text="StreamLiveInputState" />
+
+  - The connection state. Refer to [StreamLiveInputState](#streamliveinputstate).
+
+- `reason` <Type text="StreamLiveInputStateReason" /> <MetaInfo text="optional" />
+
+  - Why the state was entered, if known. Refer to [StreamLiveInputStateReason](#streamliveinputstatereason).
+
+- `statusEnteredAt` <Type text="string" />
+
+  - The date and time the state was entered.
+
+- `ingestProtocol` <Type text="StreamLiveInputIngestProtocol" />
+
+  - The protocol of the connection, or an empty string (`""`) if unknown. Refer to [StreamLiveInputIngestProtocol](#streamliveinputingestprotocol).
+
+### StreamLiveInputState
+
+The connection state of a live input or output.
+
+<Type text="'connected' | 'connecting' | 'disconnected'" />
+
+### StreamLiveInputStateReason
+
+The reason a live input or output entered a connection state.
+
+<Type text="'connected' | 'reconnected' | 'failed_to_connect' | 'failed_to_reconnect' | 'client_disconnect' | 'ttl_exceeded' | 'reconnecting' | 'new_configuration_accepted'" />
+
+### StreamLiveInputIngestProtocol
+
+The ingest protocol used for a live input connection, or an empty string (`""`) if unknown.
+
+<Type text="'rtmp' | 'srt' | 'webrtc' | 'rtp' | ''" />
+
+### StreamLiveInputOutput
+
+Represents a simulcasting output attached to a live input.
+
+- `id` <Type text="string" />
+
+  - The unique identifier for the output.
+
+- `url` <Type text="string" />
+
+  - The RTMP(S) or SRT URL broadcasts are forwarded to.
+
+- `streamKey` <Type text="string | null" />
+
+  - The stream key used with the URL, if any.
+
+- `enabled` <Type text="boolean" />
+
+  - Indicates whether broadcasts are forwarded to the output.
+
+- `status` <Type text="StreamLiveInputStatus | null" />
+
+  - The connection status of the output, or `null` if it has never connected. Refer to [StreamLiveInputStatus](#streamliveinputstatus).
+
+### StreamLiveInputOutputCreateParams
+
+Parameters for creating a simulcasting output.
+
+- `url` <Type text="string" />
+
+  - The RTMP(S) or SRT URL to forward broadcasts to.
+
+- `streamKey` <Type text="string" /> <MetaInfo text="optional" />
+
+  - The stream key to use with RTMP(S) outputs. For SRT outputs, omit `streamKey` and pass `streamid` and `passphrase` as query parameters in `url`.
+
+- `enabled` <Type text="boolean" /> <MetaInfo text="optional" />
+
+  - Indicates whether broadcasts are forwarded to the output. Defaults to `true`.
+
+### StreamLiveInputOutputUpdateParams
+
+Parameters for updating a simulcasting output.
+
+- `enabled` <Type text="boolean" />
+
+  - Indicates whether broadcasts are forwarded to the output.
+
 ## Local development
 
-During local development with [`wrangler dev`](/workers/wrangler/commands/general/#dev), the [Cloudflare Vite plugin](/workers/vite-plugin/), or the [Vitest integration](/workers/testing/vitest-integration/), the Stream binding uses a local simulation by default. Videos, captions, downloads, and watermark profiles are stored on disk with your other [local data](/workers/local-development/local-data/), and the binding validates inputs and throws the same errors as production.
+During local development with [`wrangler dev`](/workers/wrangler/commands/general/#dev), the [Cloudflare Vite plugin](/workers/vite-plugin/), or the [Vitest integration](/workers/testing/vitest-integration/), the Stream binding uses a local simulation by default. Videos, captions, downloads, watermark profiles, live inputs, and simulcasting outputs are stored on disk with your other [local data](/workers/local-development/local-data/), and the binding validates inputs and throws the same errors as production.
 
 The local simulation has the following limitations:
 
@@ -1090,6 +1674,7 @@ The local simulation has the following limitations:
 - `clip()` cannot trim video, so the clip stores a copy of the full source file. Uploaded videos have no duration locally, so `endTimeSeconds` is only checked against the end of the source when the source is itself a clip.
 - `captions.generate()` creates a placeholder WebVTT file instead of a transcript.
 - `generateToken()` returns tokens with the same header and claims as production tokens, but they are not cryptographically signed. Do not use them outside local development.
+- Live inputs and simulcasting outputs do not ingest, record, or forward live video locally. Live input endpoints and credentials use placeholder values and locally generated keys, `status` is always `null`, and `liveInput(id).videos.list()` returns an empty array.
 
 To use your real Stream account instead, set `remote: true` on the binding to use a [remote binding](/workers/local-development/#remote-bindings):
 
@@ -1117,18 +1702,20 @@ Errors throw a `StreamError`, which extends the standard `Error` interface with 
 
 The following error subtypes may be thrown:
 
-| Error type | Description |
-| --- | --- |
-| `InternalError` | An internal server error occurred. |
-| `BadRequestError` | The request was malformed or contained invalid parameters. |
-| `NotFoundError` | The requested resource was not found. |
-| `ForbiddenError` | The request was not authorized. |
-| `RateLimitedError` | The request was rate limited. |
-| `QuotaReachedError` | The account has reached its video quota. |
-| `MaxFileSizeError` | The uploaded file exceeds the maximum allowed size. |
-| `InvalidURLError` | The provided URL is invalid or unreachable. |
-| `AlreadyUploadedError` | The video has already been uploaded. |
-| `TooManyWatermarksError` | The account has reached the watermark profile limit. |
+| Error type | Code | HTTP status | Description |
+| --- | --- | --- | --- |
+| `InternalError` | `10000` | `500` | An internal server error occurred. |
+| `BadRequestError` | `10005` | `400` | The request was malformed or contained invalid parameters. |
+| `NotFoundError` | `10003` | `404` | The requested resource was not found. |
+| `ForbiddenError` | `10002` | `403` | The request was not authorized. |
+| `RateLimitedError` | `10016` | `429` | The request was rate limited. |
+| `QuotaReachedError` | `10011` | `413` | The account has reached its video quota. |
+| `MaxFileSizeError` | `10014` | `413` | The uploaded file exceeds the maximum allowed size. |
+| `InvalidURLError` | `10010` | `400` | The provided URL is invalid or unreachable. |
+| `AlreadyUploadedError` | `10018` | `400` | The video has already been uploaded. |
+| `TooManyWatermarksError` | `10024` | `403` | The account has reached the watermark profile limit. |
+| `TooManyLiveInputsError` | `10038` | `403` | The account has reached the live input limit. |
+| `TooManyLiveOutputsError` | `10039` | `403` | The live input has reached its simulcasting output limit. |
 
 Use a `try...catch` block to handle errors:
 
